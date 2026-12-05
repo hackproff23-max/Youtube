@@ -237,13 +237,16 @@ fun MiniTubeApp() {
         }
     }
 
-    LaunchedEffect(reload, chip) {
+    // Recarrega o "Para você" quando as inscrições e curtidas da conta chegam
+    val signals = if (chip == HomeChip.HOME) subs.size to liked.size else 0 to 0
+    LaunchedEffect(reload, chip, signals) {
         if (chip == HomeChip.SUBS) { homeLoading = false; return@LaunchedEffect }
         homeLoading = true
         homeError = null
         home = emptyList()
         try {
             home = if (chip == HomeChip.LIVE) YouTubeApi.search("", SearchFilters(live = LiveFilter.LIVE, sort = SortFilter.VIEWS)).videos
+            else if (chip == HomeChip.HOME) YouTubeApi.forYou(subs, liked, history)
             else YouTubeApi.popular(chip.category)
         } catch (e: Exception) {
             if (e is CancellationException) throw e

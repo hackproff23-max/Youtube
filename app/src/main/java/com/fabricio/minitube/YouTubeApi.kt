@@ -1,6 +1,9 @@
 package com.fabricio.minitube
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
@@ -25,7 +28,9 @@ data class Video(
     val channelId: String = "",
     val avatar: String = "",
     val likes: String = "",
-    val comments: String = ""
+    val comments: String = "",
+    val categoryId: String = "",
+    val published: String = ""
 )
 
 data class Comment(val author: String, val avatar: String, val text: String, val likes: Int)
@@ -99,6 +104,53 @@ object YouTubeApi {
         val result = SearchPage(videos, response.optString("nextPageToken").ifBlank { null })
         cache[key] = System.currentTimeMillis() to result
         result
+    }
+
+    // Feed "Para você": envios recentes dos canais que a pessoa segue ou assiste
+    // + vídeos em alta das categorias preferidas. Cerca de 35 unidades de cota.
+    suspend fun forYou(subs: List<Channel>, liked: List<Video>, history: List<Video>): List<Video> = coroutineScope {
+        val watched = history.map { it.id }.toSet()
+        val affinity = (liked + history).map { it.channelId }.filter { it.isNotEmpty() }
+            .groupingBy { it }.eachCount()
+        val categories = (liked + history).map { it.categoryId }.filter { it.isNotEmpty() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(3).map { it.key }
+        val followed = subs.map { it.id }.toSet()
+        // Primeiro os canais preferidos, depois um sorteio dos outros inscritos
+        val favorites = affinity.entries.sortedByDescending { it.value }.map { it.key }.take(12)
+        val channels = (favorites + followed.shuffled()).distinct().take(25)
+
+        val uploads = channels.map { id ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    // A lista de envios de um canal "UC..." tem o id "UU..." (1 unidade)
+                    val items = JSONObject(get("$BASE/playlistItems?part=contentDetails&maxResults=5&playlistId=UU${id.drop(2)}"))
+                        .getJSONArray("items")
+                    (0 until items.length()).map { items.getJSONObject(it).getJSONObject("contentDetails").getString("videoId") }
+                }.getOrDefault(emptyList())
+            }
+        }.awaitAll().flatten().filter { it !in watched }.distinct()
+
+        withContext(Dispatchers.IO) {
+            val fromChannels = uploads.chunked(50).flatMap { parseVideos(get("$BASE/videos?$DETAILS&id=${it.joinToString(",")}")) }
+            val fromCategories = categories.flatMap { c ->
+                runCatching {
+                    parseVideos(get("$BASE/videos?$DETAILS&chart=mostPopular&regionCode=BR&maxResults=15&videoCategoryId=$c"))
+                }.getOrDefault(emptyList())
+            }
+            val all = (fromChannels + fromCategories).distinctBy { it.id }.filter { it.id !in watched }
+            val newest = all.sortedByDescending { it.published }.map { it.id }
+            val scores = all.associate { v ->
+                val recency = 6.0 * (1 - newest.indexOf(v.id).toDouble() / all.size)
+                val follow = if (v.channelId in followed) 4.0 else 0.0
+                val channel = minOf(affinity[v.channelId] ?: 0, 5).toDouble()
+                val category = if (v.categoryId in categories) 2.0 else 0.0
+                v.id to recency + follow + channel + category + Math.random() * 2
+            }
+            val ranked = all.sortedByDescending { scores[it.id] }
+                .groupBy { it.channelId }.values.flatMap { it.take(3) }
+                .sortedByDescending { scores[it.id] }.take(60)
+            if (ranked.isEmpty()) popular() else withAvatars(ranked)
+        }
     }
 
     // 1 unidade de cota
@@ -208,6 +260,8 @@ object YouTubeApi {
                 },
                 live = live,
                 channelId = sn.optString("channelId"),
+                categoryId = sn.optString("categoryId"),
+                published = sn.optString("publishedAt"),
                 comments = item.optJSONObject("statistics")?.optString("commentCount")?.toLongOrNull()?.let { formatViews(it) }.orEmpty(),
                 likes = item.optJSONObject("statistics")?.optString("likeCount")?.toLongOrNull()?.let { formatViews(it) }.orEmpty(),
                 seconds = isoSeconds(item.getJSONObject("contentDetails").optString("duration")),

@@ -47,7 +47,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class HomeChip(val label: String, val category: String? = null) {
-    HOME("Início"), SUBS("Inscrições"), MUSIC("Música", "10"), LIVE("Ao vivo"),
+    HOME("Para você"), TRENDING("Em alta"), SUBS("Inscrições"), MUSIC("Música", "10"), LIVE("Ao vivo"),
     GAMES("Jogos", "20"), SPORTS("Esportes", "17"), NEWS("Notícias", "25")
 }
 
@@ -73,7 +73,8 @@ class LocalStore(private val prefs: SharedPreferences) {
             Video(
                 o.getString("id"), o.getString("title"), o.getString("channel"), o.optString("stats"),
                 o.optString("duration"), o.optString("thumbnail"), o.optString("description"),
-                avatar = o.optString("avatar")
+                avatar = o.optString("avatar"), channelId = o.optString("channelId"),
+                categoryId = o.optString("categoryId")
             )
         }
     }.getOrDefault(emptyList())
@@ -84,7 +85,8 @@ class LocalStore(private val prefs: SharedPreferences) {
         list.forEach {
             a.put(JSONObject().put("id", it.id).put("title", it.title).put("channel", it.channel)
                 .put("stats", it.stats).put("duration", it.duration).put("thumbnail", it.thumbnail)
-                .put("description", it.description).put("avatar", it.avatar))
+                .put("description", it.description).put("avatar", it.avatar)
+                .put("channelId", it.channelId).put("categoryId", it.categoryId))
         }
         prefs.edit().putString("history", a.toString()).apply()
         return list
