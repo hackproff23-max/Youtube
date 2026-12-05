@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -28,6 +29,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -215,7 +219,7 @@ fun MiniTubeApp() {
                                 Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.PlayCircleFilled, null, tint = Accent, modifier = Modifier.size(30.dp))
+                                MiniTubeLogo(width = 34.dp)
                                 Spacer(Modifier.width(7.dp))
                                 Text("MiniTube", fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp)
                                 Spacer(Modifier.weight(1f))
@@ -380,7 +384,9 @@ fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Voltar") }
-            Text("MiniTube", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+            MiniTubeLogo(width = 28.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("MiniTube", fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = (-1).sp)
         }
         AndroidView(
             factory = { ctx ->
@@ -491,5 +497,22 @@ fun ChannelList(modifier: Modifier, channels: List<Channel>, onOpen: (Channel) -
                 Text(ch.title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+// Logo do MiniTube: retângulo arredondado com triângulo de play (preto no tema claro, branco no escuro)
+@Composable
+fun MiniTubeLogo(modifier: Modifier = Modifier, width: Dp = 32.dp) {
+    val body = MaterialTheme.colorScheme.onSurface
+    val triangle = MaterialTheme.colorScheme.surface
+    Canvas(modifier.size(width, width * 0.7f)) {
+        drawRoundRect(body, cornerRadius = CornerRadius(size.height * 0.3f))
+        val play = Path().apply {
+            moveTo(size.width * 0.40f, size.height * 0.28f)
+            lineTo(size.width * 0.40f, size.height * 0.72f)
+            lineTo(size.width * 0.68f, size.height * 0.50f)
+            close()
+        }
+        drawPath(play, triangle)
     }
 }
