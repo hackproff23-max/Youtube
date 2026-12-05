@@ -1,9 +1,12 @@
 package com.fabricio.minitube
 
+import android.app.Activity
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -24,12 +27,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
@@ -41,6 +46,8 @@ private val Accent = Color(0xFFE62117)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         setContent { MiniTubeApp() }
     }
 }
@@ -51,6 +58,15 @@ fun MiniTubeApp() {
     var selected by remember { mutableStateOf<Video?>(null) }
     var query by remember { mutableStateOf("") }
     var dark by remember { mutableStateOf(false) }
+
+    // Ícones da barra de status e dos botões do celular: pretos no tema claro, brancos no escuro
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as Activity).window
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
+    }
 
     var home by remember { mutableStateOf<List<Video>>(emptyList()) }
     var homeLoading by remember { mutableStateOf(true) }
@@ -96,7 +112,7 @@ fun MiniTubeApp() {
             } else {
                 Scaffold(
                     topBar = {
-                        Column(Modifier.background(MaterialTheme.colorScheme.surface)) {
+                        Column(Modifier.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
                             Row(
                                 Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -246,7 +262,7 @@ fun EmptyState(message: String, icon: androidx.compose.ui.graphics.vector.ImageV
 fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Voltar") }
             Text("MiniTube", fontWeight = FontWeight.Bold, fontSize = 20.sp)
