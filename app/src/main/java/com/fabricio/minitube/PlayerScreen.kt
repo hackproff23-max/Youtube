@@ -1,5 +1,13 @@
 package com.fabricio.minitube
 
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -61,26 +69,75 @@ fun VideoPlayerScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
-        // Faixa atrás da barra de status e botão de fechar, sem cobrir o player oficial
-        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(40.dp)) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Fechar") }
+    val prefs = remember { context.getSharedPreferences("minitube", Context.MODE_PRIVATE) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var stretch by remember { mutableStateOf(prefs.getBoolean("stretch", true)) }
+    val activity = context as Activity
+    val view = LocalView.current
+
+    DisposableEffect(fullscreen) {
+        val bars = WindowCompat.getInsetsController(activity.window, view)
+        if (fullscreen) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
         }
-        AndroidView(
-            factory = { ctx ->
-                YouTubePlayerView(ctx).apply {
-                    lifecycleOwner.lifecycle.addObserver(this)
-                    addYouTubePlayerListener(object : AbstractYouTubePlayerListener() {
-                        override fun onReady(youTubePlayer: YouTubePlayer) {
-                            youTubePlayer.loadVideo(initial.id, 0f)
-                        }
-                    })
+        onDispose {
+            if (fullscreen) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                bars.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+    BackHandler(enabled = fullscreen) { fullscreen = false }
+
+    Column(
+        Modifier.fillMaxSize()
+            .background(if (fullscreen) Color.Black else MaterialTheme.colorScheme.background)
+            .then(if (fullscreen) Modifier else Modifier.navigationBarsPadding())
+    ) {
+        // Faixa atrás da barra de status, sem cobrir o player oficial
+        if (!fullscreen) Row(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(40.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Fechar") }
+            IconButton(onClick = { fullscreen = true }) { Icon(Icons.Default.Fullscreen, "Tela cheia") }
+        }
+        BoxWithConstraints(
+            if (fullscreen) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            contentAlignment = Alignment.Center
+        ) {
+            // Maior área 16:9 que cabe; no modo esticar, a imagem é ampliada até as bordas sem cortar
+            val width = minOf(maxWidth, maxHeight * (16f / 9f))
+            val height = width * (9f / 16f)
+            val scaleW = if (fullscreen && stretch) maxWidth / width else 1f
+            val scaleH = if (fullscreen && stretch) maxHeight / height else 1f
+            AndroidView(
+                factory = { ctx ->
+                    YouTubePlayerView(ctx).apply {
+                        lifecycleOwner.lifecycle.addObserver(this)
+                        addYouTubePlayerListener(object : AbstractYouTubePlayerListener() {
+                            override fun onReady(youTubePlayer: YouTubePlayer) {
+                                youTubePlayer.loadVideo(initial.id, 0f)
+                            }
+                        })
+                    }
+                },
+                update = { it.scaleX = scaleW; it.scaleY = scaleH },
+                onRelease = { it.release() },
+                modifier = Modifier.size(width, height)
+            )
+            if (fullscreen) Column(Modifier.align(Alignment.CenterStart).padding(8.dp)) {
+                FullButton(Icons.Default.FullscreenExit, "Sair da tela cheia") { fullscreen = false }
+                Spacer(Modifier.height(8.dp))
+                FullButton(Icons.Default.AspectRatio, if (stretch) "Ajustar" else "Esticar") {
+                    stretch = !stretch
+                    prefs.edit().putBoolean("stretch", stretch).apply()
                 }
-            },
-            onRelease = { it.release() },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-        )
-        LazyColumn(Modifier.weight(1f)) {
+            }
+        }
+        if (!fullscreen) LazyColumn(Modifier.weight(1f)) {
             item {
                 Column(Modifier.fillMaxWidth().clickable { showDescription = true }.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Text(video.title, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -125,7 +182,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    if (showDescription) {
+    if (showDescription && !fullscreen) {
         ModalBottomSheet(onDismissRequest = { showDescription = false }) {
             LazyColumn(Modifier.fillMaxHeight(0.7f).padding(horizontal = 16.dp)) {
                 item {
@@ -139,7 +196,7 @@ fun VideoPlayerScreen(
             }
         }
     }
-    if (showComments) {
+    if (showComments && !fullscreen) {
         ModalBottomSheet(onDismissRequest = { showComments = false }) {
             LazyColumn(Modifier.fillMaxHeight(0.7f).padding(horizontal = 16.dp)) {
                 item { Text("Comentários ${video.comments}", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
@@ -175,5 +232,12 @@ private fun Pill(icon: ImageVector, label: String?, onClick: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             Text(label, fontSize = 13.sp)
         }
+    }
+}
+
+@Composable
+private fun FullButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = .5f))) {
+        Icon(icon, label, tint = Color.White)
     }
 }
