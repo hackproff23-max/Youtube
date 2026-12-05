@@ -19,6 +19,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +62,7 @@ import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private val Accent = Color(0xFFE62117)
 private const val YT_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
@@ -189,7 +193,40 @@ fun MiniTubeApp() {
     var results by remember { mutableStateOf<List<Video>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
-    var search by remember { mutableStateOf(0 to "") }
+    var search by remember { mutableStateOf(SearchRequest()) }
+    var filters by remember { mutableStateOf(SearchFilters()) }
+    var showFilters by remember { mutableStateOf(false) }
+    var nextPage by remember { mutableStateOf<String?>(null) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var moreError by remember { mutableStateOf<String?>(null) }
+    val searchList = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    fun runSearch(text: String, f: SearchFilters) {
+        filters = f
+        search = SearchRequest(search.id + 1, text, f)
+    }
+
+    fun loadMore() {
+        val page = nextPage ?: return
+        if (loadingMore) return
+        val request = search
+        loadingMore = true
+        moreError = null
+        scope.launch {
+            try {
+                val r = YouTubeApi.search(request.query, request.filters, page)
+                if (search.id == request.id) {
+                    results = (results + r.videos).distinctBy { it.id }
+                    nextPage = r.nextPage
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (search.id == request.id) moreError = e.message ?: "Erro ao carregar mais"
+            }
+            if (search.id == request.id) loadingMore = false
+        }
+    }
 
     LaunchedEffect(reload) {
         homeLoading = true
@@ -217,12 +254,18 @@ fun MiniTubeApp() {
     }
 
     LaunchedEffect(search) {
-        val q = search.second
-        if (q.isBlank()) return@LaunchedEffect
+        if (search.id == 0) return@LaunchedEffect
         searching = true
         searchError = null
+        results = emptyList()
+        nextPage = null
+        loadingMore = false
+        moreError = null
+        searchList.scrollToItem(0)
         try {
-            results = YouTubeApi.search(q)
+            val r = YouTubeApi.search(search.query, search.filters)
+            results = r.videos.distinctBy { it.id }
+            nextPage = r.nextPage
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             searchError = e.message ?: "Erro na pesquisa"
@@ -230,9 +273,18 @@ fun MiniTubeApp() {
         searching = false
     }
 
+    val focus = LocalFocusManager.current
     val scheme = if (dark) darkColorScheme(primary = Accent) else lightColorScheme(primary = Accent)
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (showFilters) {
+                FilterSheet(filters, onDismiss = { showFilters = false }) { f ->
+                    showFilters = false
+                    filters = f
+                    if (query.isNotBlank() || f.activeCount > 0) runSearch(query.trim(), f)
+                    else search = SearchRequest()
+                }
+            }
             if (selected != null) {
                 VideoPlayerScreen(selected!!, onBack = { selected = null })
             } else {
@@ -262,8 +314,23 @@ fun MiniTubeApp() {
                                     leadingIcon = { Icon(Icons.Default.Search, null) },
                                     shape = RoundedCornerShape(24.dp),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { search = (search.first + 1) to query.trim() })
+                                    trailingIcon = {
+                                        IconButton(onClick = { showFilters = true }) {
+                                            BadgedBox(badge = { if (filters.activeCount > 0) Badge { Text("${filters.activeCount}") } }) {
+                                                Icon(Icons.Default.Tune, "Filtros")
+                                            }
+                                        }
+                                    },
+                                    keyboardActions = KeyboardActions(onSearch = {
+                                        focus.clearFocus()
+                                        if (query.isNotBlank() || filters.activeCount > 0) runSearch(query.trim(), filters)
+                                    })
                                 )
+                                QuickFilterBar(filters, onOpen = { showFilters = true }) { f ->
+                                    filters = f
+                                    if (query.isNotBlank() || f.activeCount > 0) runSearch(query.trim(), f)
+                                    else search = SearchRequest()
+                                }
                             }
                         }
                     },
@@ -309,9 +376,13 @@ fun MiniTubeApp() {
                         }
                         "Perfil" -> ProfileScreen(mod, profile, token != null, authError, onSignIn = { signIn(true) }, onSignOut = { signOut() })
                         "Pesquisar" -> {
-                            if (search.second.isBlank()) EmptyState("Digite algo e toque em pesquisar", Icons.Default.Search, mod)
+                            if (search.id == 0) EmptyState("Digite algo ou escolha um filtro", Icons.Default.Search, mod)
                             else FeedContent(mod, searching, searchError, results,
-                                onRetry = { search = (search.first + 1) to search.second }, onSelect = { selected = it })
+                                onRetry = { runSearch(search.query, search.filters) }, onSelect = { selected = it },
+                                listState = searchList,
+                                footer = if (nextPage == null) null else ({
+                                    LoadMore(loadingMore, moreError) { loadMore() }
+                                }))
                         }
                         else -> FeedContent(mod, homeLoading, homeError, home,
                             onRetry = { reload++ }, onSelect = { selected = it })
@@ -325,7 +396,9 @@ fun MiniTubeApp() {
 @Composable
 fun FeedContent(
     modifier: Modifier, loading: Boolean, error: String?, videos: List<Video>,
-    onRetry: () -> Unit, onSelect: (Video) -> Unit
+    onRetry: () -> Unit, onSelect: (Video) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    footer: (@Composable () -> Unit)? = null
 ) {
     when {
         loading -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -339,13 +412,17 @@ fun FeedContent(
             Spacer(Modifier.height(16.dp))
             Button(onClick = onRetry) { Text("Tentar de novo") }
         }
-        else -> VideoFeed(modifier, videos, onSelect)
+        else -> VideoFeed(modifier, videos, onSelect, listState, footer)
     }
 }
 
 @Composable
-fun VideoFeed(modifier: Modifier = Modifier, videos: List<Video>, onSelect: (Video) -> Unit) {
-    LazyColumn(modifier.fillMaxSize()) {
+fun VideoFeed(
+    modifier: Modifier = Modifier, videos: List<Video>, onSelect: (Video) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    footer: (@Composable () -> Unit)? = null
+) {
+    LazyColumn(modifier.fillMaxSize(), state = listState) {
         items(videos, key = { it.id }) { video ->
             Column(Modifier.fillMaxWidth().clickable { onSelect(video) }.padding(bottom = 18.dp)) {
                 Box(Modifier.fillMaxWidth().height(205.dp).background(Color(0xFF263B56))) {
@@ -354,7 +431,7 @@ fun VideoFeed(modifier: Modifier = Modifier, videos: List<Video>, onSelect: (Vid
                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                     )
                     if (video.duration.isNotEmpty()) {
-                        Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp), color = Color.Black.copy(alpha = .8f), shape = RoundedCornerShape(4.dp)) {
+                        Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp), color = if (video.live == "live") Accent else Color.Black.copy(alpha = .8f), shape = RoundedCornerShape(4.dp)) {
                             Text(video.duration, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
                         }
                     }
@@ -371,7 +448,8 @@ fun VideoFeed(modifier: Modifier = Modifier, videos: List<Video>, onSelect: (Vid
                 }
             }
         }
-        if (videos.isEmpty()) item { EmptyState("Nenhum vídeo encontrado", Icons.Default.Search) }
+        if (videos.isEmpty()) item { EmptyState("Nenhum vídeo encontrado", Icons.Default.Search, Modifier.padding(vertical = 48.dp)) }
+        if (footer != null) item { footer() }
     }
 }
 

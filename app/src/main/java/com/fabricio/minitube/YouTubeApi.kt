@@ -9,6 +9,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.TimeZone
 
 data class Video(
@@ -19,8 +20,11 @@ data class Video(
     val duration: String,
     val thumbnail: String,
     val description: String,
-    val seconds: Int = 0
+    val seconds: Int = 0,
+    val live: String = ""
 )
+
+data class SearchPage(val videos: List<Video>, val nextPage: String?)
 
 data class Channel(val id: String, val title: String, val thumbnail: String)
 
@@ -47,15 +51,29 @@ object YouTubeApi {
             .shuffled()
     }
 
-    suspend fun search(query: String): List<Video> = withContext(Dispatchers.IO) {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val found = JSONObject(
-            get("$BASE/search?part=snippet&type=video&videoEmbeddable=true&maxResults=20&regionCode=BR&q=$q")
-        ).getJSONArray("items")
+    // Cache em memória (10 min): repetir a mesma pesquisa não gasta cota
+    private val cache = ConcurrentHashMap<String, Pair<Long, SearchPage>>()
+
+    suspend fun search(query: String, filters: SearchFilters, page: String? = null): SearchPage = withContext(Dispatchers.IO) {
+        val key = "$query|$filters|$page"
+        cache[key]?.let { (time, saved) ->
+            if (System.currentTimeMillis() - time < 10 * 60_000) return@withContext saved
+        }
+        val url = StringBuilder("$BASE/search?part=snippet&type=video&videoEmbeddable=true&maxResults=20")
+        if (query.isNotBlank()) url.append("&q=").append(URLEncoder.encode(query, "UTF-8"))
+        filters.params().forEach { (name, value) ->
+            url.append('&').append(name).append('=').append(URLEncoder.encode(value, "UTF-8"))
+        }
+        if (page != null) url.append("&pageToken=").append(page)
+        val response = JSONObject(get(url.toString()))
+        val found = response.getJSONArray("items")
         val ids = (0 until found.length())
             .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
-        if (ids.isEmpty()) emptyList()
+        val videos = if (ids.isEmpty()) emptyList()
         else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
+        val result = SearchPage(videos, response.optString("nextPageToken").ifBlank { null })
+        cache[key] = System.currentTimeMillis() to result
+        result
     }
 
     suspend fun profile(token: String): Profile = withContext(Dispatchers.IO) {
@@ -131,6 +149,7 @@ object YouTubeApi {
                 .firstOrNull { thumbs.has(it) }
                 ?.let { thumbs.getJSONObject(it).getString("url") }.orEmpty()
             val views = item.optJSONObject("statistics")?.optString("viewCount")?.toLongOrNull()
+            val live = sn.optString("liveBroadcastContent")
             Video(
                 id = item.getString("id"),
                 title = sn.getString("title"),
@@ -139,7 +158,12 @@ object YouTubeApi {
                     views?.let { "${formatViews(it)} de visualizações" },
                     timeAgo(sn.optString("publishedAt"))
                 ).joinToString(" • "),
-                duration = formatDuration(item.getJSONObject("contentDetails").optString("duration")),
+                duration = when (live) {
+                    "live" -> "AO VIVO"
+                    "upcoming" -> "EM BREVE"
+                    else -> formatDuration(item.getJSONObject("contentDetails").optString("duration"))
+                },
+                live = live,
                 seconds = isoSeconds(item.getJSONObject("contentDetails").optString("duration")),
                 thumbnail = thumb,
                 description = sn.optString("description")
