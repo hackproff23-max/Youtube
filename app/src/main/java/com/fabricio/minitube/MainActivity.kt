@@ -326,7 +326,13 @@ fun MiniTubeApp() {
                 }
             }
             if (selected != null) {
-                VideoPlayerScreen(selected!!, onBack = { selected = null })
+                val current = selected!!
+                val related = (results + home + liked + history).distinctBy { it.id }.filter { it.id != current.id }
+                    .sortedByDescending { it.channel == current.channel }.take(30)
+                key(current.id) {
+                    VideoPlayerScreen(current, related, subscribed = subs.any { it.id == current.channelId },
+                        onBack = { selected = null }, onSelect = { play(it) })
+                }
             } else if (searchOpen) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                     // Mostra sugestões enquanto o texto difere da última pesquisa
@@ -520,66 +526,6 @@ fun EmptyState(message: String, icon: androidx.compose.ui.graphics.vector.ImageV
         Icon(icon, null, modifier = Modifier.size(58.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
         Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Voltar") }
-            MiniTubeLogo(width = 28.dp)
-            Spacer(Modifier.width(6.dp))
-            Text("MiniTube", fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = (-1).sp)
-        }
-        AndroidView(
-            factory = { ctx ->
-                YouTubePlayerView(ctx).apply {
-                    lifecycleOwner.lifecycle.addObserver(this)
-                    addYouTubePlayerListener(object : AbstractYouTubePlayerListener() {
-                        override fun onReady(youTubePlayer: YouTubePlayer) {
-                            youTubePlayer.loadVideo(video.id, 0f)
-                        }
-                    })
-                }
-            },
-            onRelease = { it.release() },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-        )
-        LazyColumn(Modifier.padding(horizontal = 16.dp)) {
-            item {
-                Spacer(Modifier.height(12.dp))
-                Text(video.title, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text(video.stats, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(video.avatar, video.channel, 42.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(video.channel, fontWeight = FontWeight.SemiBold)
-                        Text("Canal", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AssistChip(onClick = {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, "https://youtu.be/${video.id}")
-                        }
-                        context.startActivity(Intent.createChooser(send, "Compartilhar"))
-                    }, label = { Text("Compartilhar") }, leadingIcon = { Icon(Icons.Default.Share, null) })
-                    AssistChip(onClick = { openUrl(context, "https://youtu.be/${video.id}") },
-                        label = { Text("Abrir no YouTube") }, leadingIcon = { Icon(Icons.Default.OpenInNew, null) })
-                }
-                Spacer(Modifier.height(16.dp))
-                Text("Descrição", fontWeight = FontWeight.Bold)
-                Text(video.description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-                Spacer(Modifier.height(24.dp))
-            }
-        }
     }
 }
 

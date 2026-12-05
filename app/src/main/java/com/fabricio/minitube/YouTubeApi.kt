@@ -24,8 +24,11 @@ data class Video(
     val live: String = "",
     val channelId: String = "",
     val avatar: String = "",
-    val likes: String = ""
+    val likes: String = "",
+    val comments: String = ""
 )
+
+data class Comment(val author: String, val avatar: String, val text: String, val likes: Int)
 
 data class SearchPage(val videos: List<Video>, val nextPage: String?)
 
@@ -96,6 +99,23 @@ object YouTubeApi {
         val result = SearchPage(videos, response.optString("nextPageToken").ifBlank { null })
         cache[key] = System.currentTimeMillis() to result
         result
+    }
+
+    // 1 unidade de cota
+    suspend fun comments(videoId: String): List<Comment> = withContext(Dispatchers.IO) {
+        val items = JSONObject(get("$BASE/commentThreads?part=snippet&order=relevance&textFormat=plainText&maxResults=30&videoId=$videoId"))
+            .getJSONArray("items")
+        (0 until items.length()).map {
+            val c = items.getJSONObject(it).getJSONObject("snippet")
+                .getJSONObject("topLevelComment").getJSONObject("snippet")
+            Comment(c.optString("authorDisplayName"), c.optString("authorProfileImageUrl"),
+                c.optString("textDisplay"), c.optInt("likeCount"))
+        }
+    }
+
+    // Completa dados de vídeos salvos no histórico
+    suspend fun video(id: String): Video? = withContext(Dispatchers.IO) {
+        withAvatars(parseVideos(get("$BASE/videos?$DETAILS&id=$id"))).firstOrNull()
     }
 
     suspend fun profile(token: String): Profile = withContext(Dispatchers.IO) {
@@ -188,6 +208,7 @@ object YouTubeApi {
                 },
                 live = live,
                 channelId = sn.optString("channelId"),
+                comments = item.optJSONObject("statistics")?.optString("commentCount")?.toLongOrNull()?.let { formatViews(it) }.orEmpty(),
                 likes = item.optJSONObject("statistics")?.optString("likeCount")?.toLongOrNull()?.let { formatViews(it) }.orEmpty(),
                 seconds = isoSeconds(item.getJSONObject("contentDetails").optString("duration")),
                 thumbnail = thumb,
