@@ -81,6 +81,7 @@ fun MiniTubeApp() {
     var tab by remember { mutableStateOf("Início") }
     var chip by remember { mutableStateOf(HomeChip.HOME) }
     var searchOpen by remember { mutableStateOf(false) }
+    var minimized by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Video?>(null) }
     var query by remember { mutableStateOf("") }
     var dark by remember { mutableStateOf(false) }
@@ -174,9 +175,8 @@ fun MiniTubeApp() {
         channelLoading = false
     }
 
-    BackHandler(enabled = selected != null || searchOpen || openChannel != null || tab != "Início" || chip != HomeChip.HOME) {
+    BackHandler(enabled = searchOpen || openChannel != null || tab != "Início" || chip != HomeChip.HOME) {
         when {
-            selected != null -> selected = null
             searchOpen -> searchOpen = false
             openChannel != null -> openChannel = null
             tab != "Início" -> tab = "Início"
@@ -187,6 +187,7 @@ fun MiniTubeApp() {
     fun play(v: Video) {
         history = store.addHistory(v)
         selected = v
+        minimized = false
     }
 
     var home by remember { mutableStateOf<List<Video>>(emptyList()) }
@@ -312,7 +313,7 @@ fun MiniTubeApp() {
         secondaryContainer = Color(0xFFE5E5E5), surfaceContainer = Color.White, surfaceContainerLow = Color.White
     )
     // Na aba Shorts as barras ficam pretas, com ícones brancos
-    val shortsMode = tab == "Shorts" && selected == null && !searchOpen
+    val shortsMode = tab == "Shorts" && (selected == null || minimized) && !searchOpen
     SideEffect {
         val window = (view.context as Activity).window
         val controller = WindowCompat.getInsetsController(window, view)
@@ -328,15 +329,10 @@ fun MiniTubeApp() {
                     applyFilters(f)
                 }
             }
-            if (selected != null) {
-                val current = selected!!
-                val related = (results + home + liked + history).distinctBy { it.id }.filter { it.id != current.id }
-                    .sortedByDescending { it.channel == current.channel }.take(30)
-                key(current.id) {
-                    VideoPlayerScreen(current, related, subscribed = subs.any { it.id == current.channelId },
-                        onBack = { selected = null }, onSelect = { play(it) })
-                }
-            } else if (searchOpen) {
+            Box(Modifier.fillMaxSize()) {
+            // Espaço para o miniplayer não cobrir o fim das listas
+            Box(Modifier.fillMaxSize().padding(bottom = if (selected != null && minimized) MiniPlayerHeight else 0.dp)) {
+            if (searchOpen) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                     // Mostra sugestões enquanto o texto difere da última pesquisa
                     val showHistory = search.id == 0 || query.trim() != search.query
@@ -371,7 +367,10 @@ fun MiniTubeApp() {
                     },
                     bottomBar = {
                         BottomBar(tab, shortsMode, profile) {
-                            if (it == "Pesquisar") searchOpen = true else { tab = it; openChannel = null }
+                            if (it == "Pesquisar") searchOpen = true else {
+                                tab = it; openChannel = null
+                                if (it == "Shorts") selected = null // evita dois áudios ao mesmo tempo
+                            }
                         }
                     }
                 ) { padding ->
@@ -401,6 +400,19 @@ fun MiniTubeApp() {
                             onRetry = { reload++ }, onSelect = { play(it) })
                     }
                 }
+            }
+            }
+            // O player fica por cima e continua o mesmo ao minimizar, sem reiniciar o vídeo
+            val current = selected
+            if (current != null) {
+                val related = (results + home + liked + history).distinctBy { it.id }.filter { it.id != current.id }
+                    .sortedByDescending { it.channel == current.channel }.take(30)
+                key(current.id) {
+                    VideoPlayerScreen(current, related, subscribed = subs.any { it.id == current.channelId },
+                        minimized = minimized, onMinimize = { minimized = true }, onExpand = { minimized = false },
+                        onClose = { selected = null }, onSelect = { play(it) })
+                }
+            }
             }
         }
     }

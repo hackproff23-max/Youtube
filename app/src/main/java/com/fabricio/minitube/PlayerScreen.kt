@@ -10,6 +10,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,11 +42,14 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.Abs
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 import kotlinx.coroutines.CancellationException
 
+val MiniPlayerHeight = 102.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VideoPlayerScreen(
     initial: Video, related: List<Video>, subscribed: Boolean,
-    onBack: () -> Unit, onSelect: (Video) -> Unit
+    minimized: Boolean, onMinimize: () -> Unit, onExpand: () -> Unit,
+    onClose: () -> Unit, onSelect: (Video) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -91,21 +96,33 @@ fun VideoPlayerScreen(
             }
         }
     }
-    BackHandler(enabled = fullscreen) { fullscreen = false }
+    BackHandler(enabled = !minimized) { if (fullscreen) fullscreen = false else onMinimize() }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize()
+        if (minimized) Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 53.dp)
+            .fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+        else Modifier.fillMaxSize()
             .background(if (fullscreen) Color.Black else MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) { detectTapGestures { } } // não deixa o toque passar para a tela de trás
             .then(if (fullscreen) Modifier else Modifier.navigationBarsPadding())
     ) {
         // Faixa atrás da barra de status, sem cobrir o player oficial
-        if (!fullscreen) Row(
+        if (!fullscreen && !minimized) Row(
             Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(40.dp)
         ) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Fechar") }
+            IconButton(onClick = onMinimize) { Icon(Icons.Default.KeyboardArrowDown, "Fechar") }
         }
+        Row(
+            if (fullscreen) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         BoxWithConstraints(
-            if (fullscreen) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            when {
+                fullscreen -> Modifier.fillMaxSize()
+                minimized -> Modifier.width(180.dp).height(MiniPlayerHeight)
+                else -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            },
             contentAlignment = Alignment.Center
         ) {
             // Maior área 16:9 que cabe; no modo esticar, a imagem é ampliada até as bordas sem cortar
@@ -129,7 +146,7 @@ fun VideoPlayerScreen(
                 modifier = Modifier.size(width, height)
             )
             // Botão de expandir dentro do player, à esquerda do ícone de som
-            if (!fullscreen) IconButton(
+            if (!fullscreen && !minimized) IconButton(
                 onClick = { fullscreen = true },
                 modifier = Modifier.align(Alignment.TopEnd).padding(end = 131.dp)
             ) { Icon(Icons.Default.Fullscreen, "Tela cheia", tint = Color.White, modifier = Modifier.size(30.dp)) }
@@ -142,7 +159,16 @@ fun VideoPlayerScreen(
                 }
             }
         }
-        if (!fullscreen) LazyColumn(Modifier.weight(1f)) {
+        if (minimized) {
+            Column(Modifier.weight(1f).clickable(onClick = onExpand).padding(8.dp)) {
+                Text(video.title, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(video.channel, fontSize = 11.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onExpand) { Icon(Icons.Default.KeyboardArrowUp, "Abrir") }
+            IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Fechar") }
+        }
+        }
+        if (!fullscreen && !minimized) LazyColumn(Modifier.weight(1f)) {
             item {
                 Column(Modifier.fillMaxWidth().clickable { showDescription = true }.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Text(video.title, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -186,8 +212,9 @@ fun VideoPlayerScreen(
             items(related, key = { it.id }) { v -> VideoCard(v) { onSelect(v) } }
         }
     }
+    }
 
-    if (showDescription && !fullscreen) {
+    if (showDescription && !fullscreen && !minimized) {
         ModalBottomSheet(onDismissRequest = { showDescription = false }) {
             LazyColumn(Modifier.fillMaxHeight(0.7f).padding(horizontal = 16.dp)) {
                 item {
@@ -201,7 +228,7 @@ fun VideoPlayerScreen(
             }
         }
     }
-    if (showComments && !fullscreen) {
+    if (showComments && !fullscreen && !minimized) {
         ModalBottomSheet(onDismissRequest = { showComments = false }) {
             LazyColumn(Modifier.fillMaxHeight(0.7f).padding(horizontal = 16.dp)) {
                 item { Text("Comentários ${video.comments}", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
