@@ -1,5 +1,6 @@
 package com.fabricio.minitube
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,30 +11,32 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
+import kotlinx.coroutines.CancellationException
 
 private val Accent = Color(0xFFE62117)
-private val demoVideos = listOf(
-    Video("Como criar seu próprio aplicativo Android", "Dev Brasil", "124 mil visualizações • há 2 dias", "12:48", Color(0xFF263B56)),
-    Video("Os melhores jogos para Android fraco", "Mobile Gamer", "82 mil visualizações • há 1 semana", "18:32", Color(0xFF355B45)),
-    Video("Construindo um mundo do zero", "Pixel Studio", "45 mil visualizações • há 3 dias", "09:16", Color(0xFF68445A)),
-    Video("Gameplay: aventura em mundo aberto", "Player Max", "210 mil visualizações • há 5 dias", "21:04", Color(0xFF76552D))
-)
-data class Video(val title: String, val channel: String, val stats: String, val duration: String, val color: Color)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,6 +51,43 @@ fun MiniTubeApp() {
     var selected by remember { mutableStateOf<Video?>(null) }
     var query by remember { mutableStateOf("") }
     var dark by remember { mutableStateOf(false) }
+
+    var home by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var homeLoading by remember { mutableStateOf(true) }
+    var homeError by remember { mutableStateOf<String?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+
+    var results by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf(0 to "") }
+
+    LaunchedEffect(reload) {
+        homeLoading = true
+        homeError = null
+        try {
+            home = YouTubeApi.popular()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            homeError = e.message ?: "Erro ao carregar vídeos"
+        }
+        homeLoading = false
+    }
+
+    LaunchedEffect(search) {
+        val q = search.second
+        if (q.isBlank()) return@LaunchedEffect
+        searching = true
+        searchError = null
+        try {
+            results = YouTubeApi.search(q)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            searchError = e.message ?: "Erro na pesquisa"
+        }
+        searching = false
+    }
+
     val scheme = if (dark) darkColorScheme(primary = Accent) else lightColorScheme(primary = Accent)
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -75,10 +115,12 @@ fun MiniTubeApp() {
                                 OutlinedTextField(
                                     value = query, onValueChange = { query = it },
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                                    placeholder = { Text("Pesquisar vídeos") },
+                                    placeholder = { Text("Pesquisar no YouTube") },
                                     singleLine = true,
                                     leadingIcon = { Icon(Icons.Default.Search, null) },
-                                    shape = RoundedCornerShape(24.dp)
+                                    shape = RoundedCornerShape(24.dp),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { search = (search.first + 1) to query.trim() })
                                 )
                             }
                         }
@@ -101,15 +143,19 @@ fun MiniTubeApp() {
                         }
                     }
                 ) { padding ->
+                    val mod = Modifier.padding(padding)
                     when (tab) {
-                        "Shorts" -> ShortsScreen(Modifier.padding(padding))
-                        "Inscrições" -> EmptyState("Seus canais favoritos aparecerão aqui", Icons.Default.Subscriptions, Modifier.padding(padding))
-                        "Biblioteca" -> EmptyState("Seu histórico e suas playlists aparecerão aqui", Icons.Default.VideoLibrary, Modifier.padding(padding))
-                        "Pesquisar" -> VideoFeed(Modifier.padding(padding), demoVideos.filter {
-                            it.title.contains(query, true) || it.channel.contains(query, true)
-                        }, onSelect = { selected = it })
-                        "Perfil" -> EmptyState("Entre para acompanhar seu conteúdo", Icons.Default.AccountCircle, Modifier.padding(padding))
-                        else -> VideoFeed(Modifier.padding(padding), demoVideos, onSelect = { selected = it })
+                        "Shorts" -> ShortsScreen(mod)
+                        "Inscrições" -> EmptyState("Seus canais favoritos aparecerão aqui", Icons.Default.Subscriptions, mod)
+                        "Biblioteca" -> EmptyState("Seu histórico e suas playlists aparecerão aqui", Icons.Default.VideoLibrary, mod)
+                        "Perfil" -> EmptyState("Entre para acompanhar seu conteúdo", Icons.Default.AccountCircle, mod)
+                        "Pesquisar" -> {
+                            if (search.second.isBlank()) EmptyState("Digite algo e toque em pesquisar", Icons.Default.Search, mod)
+                            else FeedContent(mod, searching, searchError, results,
+                                onRetry = { search = (search.first + 1) to search.second }, onSelect = { selected = it })
+                        }
+                        else -> FeedContent(mod, homeLoading, homeError, home,
+                            onRetry = { reload++ }, onSelect = { selected = it })
                     }
                 }
             }
@@ -118,37 +164,51 @@ fun MiniTubeApp() {
 }
 
 @Composable
+fun FeedContent(
+    modifier: Modifier, loading: Boolean, error: String?, videos: List<Video>,
+    onRetry: () -> Unit, onSelect: (Video) -> Unit
+) {
+    when {
+        loading -> Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        error != null -> Column(
+            modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Default.ErrorOutline, null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            Text(error, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onRetry) { Text("Tentar de novo") }
+        }
+        else -> VideoFeed(modifier, videos, onSelect)
+    }
+}
+
+@Composable
 fun VideoFeed(modifier: Modifier = Modifier, videos: List<Video>, onSelect: (Video) -> Unit) {
     LazyColumn(modifier.fillMaxSize()) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Todos", "Jogos", "Música", "Ao vivo", "Tecnologia").forEachIndexed { index, item ->
-                    Surface(color = if (index == 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(9.dp)) {
-                        Text(item, color = if (index == 0) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp), fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-        items(videos) { video ->
+        items(videos, key = { it.id }) { video ->
             Column(Modifier.fillMaxWidth().clickable { onSelect(video) }.padding(bottom = 18.dp)) {
-                Box(Modifier.fillMaxWidth().height(205.dp).background(video.color), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.PlayCircleFilled, null, tint = Color.White.copy(alpha = .9f), modifier = Modifier.size(58.dp))
-                    Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp), color = Color.Black.copy(alpha = .8f), shape = RoundedCornerShape(4.dp)) {
-                        Text(video.duration, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                Box(Modifier.fillMaxWidth().height(205.dp).background(Color(0xFF263B56))) {
+                    AsyncImage(
+                        model = video.thumbnail, contentDescription = video.title,
+                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                    )
+                    if (video.duration.isNotEmpty()) {
+                        Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp), color = Color.Black.copy(alpha = .8f), shape = RoundedCornerShape(4.dp)) {
+                            Text(video.duration, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.size(38.dp).background(video.color, CircleShape), contentAlignment = Alignment.Center) {
-                        Text(video.channel.take(1), color = Color.White, fontWeight = FontWeight.Bold)
+                    Box(Modifier.size(38.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
+                        Text(video.channel.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
                         Text(video.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text("${video.channel} • ${video.stats}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
-                    Icon(Icons.Default.MoreVert, null)
                 }
             }
         }
@@ -184,48 +244,58 @@ fun EmptyState(message: String, icon: androidx.compose.ui.graphics.vector.ImageV
 
 @Composable
 fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val player = remember {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri("https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"))
-            prepare()
-        }
-    }
-    DisposableEffect(player) { onDispose { player.release() } }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Voltar") }
             Text("MiniTube", fontWeight = FontWeight.Bold, fontSize = 20.sp)
         }
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { this.player = player } },
-            modifier = Modifier.fillMaxWidth().height(230.dp)
+            factory = { ctx ->
+                YouTubePlayerView(ctx).apply {
+                    lifecycleOwner.lifecycle.addObserver(this)
+                    addYouTubePlayerListener(object : AbstractYouTubePlayerListener() {
+                        override fun onReady(youTubePlayer: YouTubePlayer) {
+                            youTubePlayer.loadVideo(video.id, 0f)
+                        }
+                    })
+                }
+            },
+            onRelease = { it.release() },
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         )
-        Column(Modifier.padding(16.dp)) {
-            Text(video.title, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text(video.stats, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(42.dp).background(video.color, CircleShape), contentAlignment = Alignment.Center) {
-                    Text(video.channel.take(1), color = Color.White, fontWeight = FontWeight.Bold)
+        LazyColumn(Modifier.padding(horizontal = 16.dp)) {
+            item {
+                Spacer(Modifier.height(12.dp))
+                Text(video.title, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text(video.stats, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
+                        Text(video.channel.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(video.channel, fontWeight = FontWeight.SemiBold)
+                        Text("Canal", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(video.channel, fontWeight = FontWeight.SemiBold)
-                    Text("Canal", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AssistChip(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "https://youtu.be/${video.id}")
+                        }
+                        context.startActivity(Intent.createChooser(send, "Compartilhar"))
+                    }, label = { Text("Compartilhar") }, leadingIcon = { Icon(Icons.Default.Share, null) })
                 }
-                Button(onClick = {}) { Text("Inscrever-se") }
+                Spacer(Modifier.height(16.dp))
+                Text("Descrição", fontWeight = FontWeight.Bold)
+                Text(video.description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AssistChip(onClick = {}, label = { Text("Gostei") }, leadingIcon = { Icon(Icons.Default.ThumbUp, null) })
-                AssistChip(onClick = {}, label = { Text("Compartilhar") }, leadingIcon = { Icon(Icons.Default.Share, null) })
-                AssistChip(onClick = {}, label = { Text("Salvar") }, leadingIcon = { Icon(Icons.Default.BookmarkAdd, null) })
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("Descrição", fontWeight = FontWeight.Bold)
-            Text("Este é um vídeo de demonstração do MiniTube. O catálogo será conectado a uma fonte de vídeos nas próximas etapas.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
         }
     }
 }

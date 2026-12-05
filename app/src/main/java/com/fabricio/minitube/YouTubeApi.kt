@@ -1,0 +1,118 @@
+package com.fabricio.minitube
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+
+data class Video(
+    val id: String,
+    val title: String,
+    val channel: String,
+    val stats: String,
+    val duration: String,
+    val thumbnail: String,
+    val description: String
+)
+
+object YouTubeApi {
+    private const val BASE = "https://www.googleapis.com/youtube/v3"
+    private const val DETAILS = "part=snippet,contentDetails,statistics"
+
+    suspend fun popular(): List<Video> = withContext(Dispatchers.IO) {
+        parseVideos(get("$BASE/videos?$DETAILS&chart=mostPopular&regionCode=BR&maxResults=24"))
+    }
+
+    suspend fun search(query: String): List<Video> = withContext(Dispatchers.IO) {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val found = JSONObject(
+            get("$BASE/search?part=snippet&type=video&videoEmbeddable=true&maxResults=20&regionCode=BR&q=$q")
+        ).getJSONArray("items")
+        val ids = (0 until found.length())
+            .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
+        if (ids.isEmpty()) emptyList()
+        else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
+    }
+
+    private fun get(url: String): String {
+        val key = BuildConfig.YOUTUBE_API_KEY
+        if (key.isBlank()) throw IOException("Chave da API do YouTube não configurada (YOUTUBE_API_KEY).")
+        val conn = URL("$url&key=$key").openConnection() as HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        try {
+            val ok = conn.responseCode in 200..299
+            val body = (if (ok) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (!ok) {
+                val msg = runCatching { JSONObject(body).getJSONObject("error").getString("message") }
+                    .getOrDefault("Erro ${conn.responseCode}")
+                throw IOException(msg)
+            }
+            return body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseVideos(json: String): List<Video> {
+        val items = JSONObject(json).getJSONArray("items")
+        return (0 until items.length()).map { i ->
+            val item = items.getJSONObject(i)
+            val sn = item.getJSONObject("snippet")
+            val thumbs = sn.getJSONObject("thumbnails")
+            val thumb = listOf("high", "medium", "default")
+                .firstOrNull { thumbs.has(it) }
+                ?.let { thumbs.getJSONObject(it).getString("url") }.orEmpty()
+            val views = item.optJSONObject("statistics")?.optString("viewCount")?.toLongOrNull()
+            Video(
+                id = item.getString("id"),
+                title = sn.getString("title"),
+                channel = sn.getString("channelTitle"),
+                stats = listOfNotNull(
+                    views?.let { "${formatViews(it)} de visualizações" },
+                    timeAgo(sn.optString("publishedAt"))
+                ).joinToString(" • "),
+                duration = formatDuration(item.getJSONObject("contentDetails").optString("duration")),
+                thumbnail = thumb,
+                description = sn.optString("description")
+            )
+        }
+    }
+
+    private fun formatViews(v: Long): String = when {
+        v >= 1_000_000_000 -> "%.1f bi".format(Locale("pt", "BR"), v / 1e9)
+        v >= 1_000_000 -> "%.1f mi".format(Locale("pt", "BR"), v / 1e6)
+        v >= 1_000 -> "${v / 1000} mil"
+        else -> "$v"
+    }
+
+    private fun formatDuration(iso: String): String {
+        val m = Regex("PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?").matchEntire(iso) ?: return ""
+        val h = m.groupValues[1].toIntOrNull() ?: 0
+        val min = m.groupValues[2].toIntOrNull() ?: 0
+        val s = m.groupValues[3].toIntOrNull() ?: 0
+        return if (h > 0) "%d:%02d:%02d".format(h, min, s) else "%d:%02d".format(min, s)
+    }
+
+    private fun timeAgo(iso: String): String? {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        val t = runCatching { fmt.parse(iso)?.time }.getOrNull() ?: return null
+        val min = (System.currentTimeMillis() - t) / 60000
+        return when {
+            min < 60 -> "há ${maxOf(min, 1)} min"
+            min < 60 * 24 -> "há ${min / 60} h"
+            min < 60 * 24 * 7 -> "há ${min / (60 * 24)} dias"
+            min < 60 * 24 * 30 -> "há ${min / (60 * 24 * 7)} semanas"
+            min < 60 * 24 * 365 -> "há ${min / (60 * 24 * 30)} meses"
+            else -> "há ${min / (60 * 24 * 365)} anos"
+        }
+    }
+}
