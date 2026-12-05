@@ -1,11 +1,16 @@
 package com.fabricio.minitube
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,9 +44,14 @@ import coil.compose.AsyncImage
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CancellationException
 
 private val Accent = Color(0xFFE62117)
+private const val YT_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +76,94 @@ fun MiniTubeApp() {
         val controller = WindowCompat.getInsetsController(window, view)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
+    }
+
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("minitube", Context.MODE_PRIVATE) }
+    var token by remember { mutableStateOf<String?>(null) }
+    var profile by remember { mutableStateOf<Profile?>(null) }
+    var authError by remember { mutableStateOf<String?>(null) }
+    var subs by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var liked by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var accountLoading by remember { mutableStateOf(false) }
+    var accountError by remember { mutableStateOf<String?>(null) }
+    var openChannel by remember { mutableStateOf<Channel?>(null) }
+    var channelVideos by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var channelLoading by remember { mutableStateOf(false) }
+    var channelError by remember { mutableStateOf<String?>(null) }
+
+    fun onAuthorized(r: AuthorizationResult) {
+        val t = r.accessToken
+        if (t != null) {
+            token = t
+            authError = null
+            prefs.edit().putBoolean("signed", true).apply()
+        } else authError = "O Google não devolveu o acesso."
+    }
+
+    val authLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        try {
+            onAuthorized(Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(res.data))
+        } catch (e: Exception) {
+            authError = e.message ?: "Login cancelado"
+        }
+    }
+
+    fun signIn(interactive: Boolean) {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(YT_SCOPE))).build()
+        Identity.getAuthorizationClient(context).authorize(request)
+            .addOnSuccessListener { r ->
+                val pi = r.pendingIntent
+                if (r.hasResolution() && pi != null) {
+                    if (interactive) authLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                } else onAuthorized(r)
+            }
+            .addOnFailureListener { if (interactive) authError = it.message ?: "Falha no login" }
+    }
+
+    fun signOut() {
+        token = null; profile = null; subs = emptyList(); liked = emptyList(); openChannel = null
+        prefs.edit().putBoolean("signed", false).apply()
+    }
+
+    LaunchedEffect(Unit) { if (prefs.getBoolean("signed", false)) signIn(false) }
+
+    LaunchedEffect(token) {
+        val t = token ?: return@LaunchedEffect
+        accountLoading = true
+        accountError = null
+        try {
+            subs = YouTubeApi.subscriptions(t)
+            liked = YouTubeApi.liked(t)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            accountError = e.message ?: "Erro ao carregar sua conta"
+        }
+        profile = try { YouTubeApi.profile(t) } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            null
+        }
+        accountLoading = false
+    }
+
+    LaunchedEffect(openChannel) {
+        val ch = openChannel ?: return@LaunchedEffect
+        val t = token ?: return@LaunchedEffect
+        channelLoading = true
+        channelError = null
+        channelVideos = emptyList()
+        try {
+            channelVideos = YouTubeApi.channelVideos(ch.id, t)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            channelError = e.message ?: "Erro ao carregar o canal"
+        }
+        channelLoading = false
+    }
+
+    BackHandler(enabled = selected != null || openChannel != null) {
+        if (selected != null) selected = null else openChannel = null
     }
 
     var home by remember { mutableStateOf<List<Video>>(emptyList()) }
@@ -162,9 +260,26 @@ fun MiniTubeApp() {
                     val mod = Modifier.padding(padding)
                     when (tab) {
                         "Shorts" -> ShortsScreen(mod)
-                        "Inscrições" -> EmptyState("Seus canais favoritos aparecerão aqui", Icons.Default.Subscriptions, mod)
-                        "Biblioteca" -> EmptyState("Seu histórico e suas playlists aparecerão aqui", Icons.Default.VideoLibrary, mod)
-                        "Perfil" -> EmptyState("Entre para acompanhar seu conteúdo", Icons.Default.AccountCircle, mod)
+                        "Inscrições" -> when {
+                            token == null -> SignInPrompt("Entre para ver seus canais inscritos", authError, mod) { signIn(true) }
+                            openChannel != null -> Column(mod.fillMaxSize()) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { openChannel = null }) { Icon(Icons.Default.ArrowBack, "Voltar") }
+                                    Text(openChannel!!.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                FeedContent(Modifier, channelLoading, channelError, channelVideos,
+                                    onRetry = { val c = openChannel; openChannel = null; openChannel = c }, onSelect = { selected = it })
+                            }
+                            accountLoading -> Box(mod.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                            accountError != null -> EmptyState(accountError!!, Icons.Default.ErrorOutline, mod)
+                            else -> ChannelList(mod, subs) { openChannel = it }
+                        }
+                        "Biblioteca" -> when {
+                            token == null -> SignInPrompt("Entre para ver os vídeos que você curtiu", authError, mod) { signIn(true) }
+                            else -> FeedContent(mod, accountLoading, accountError, liked,
+                                onRetry = { val t = token; token = null; token = t }, onSelect = { selected = it })
+                        }
+                        "Perfil" -> ProfileScreen(mod, profile, token != null, authError, onSignIn = { signIn(true) }, onSignOut = { signOut() })
                         "Pesquisar" -> {
                             if (search.second.isBlank()) EmptyState("Digite algo e toque em pesquisar", Icons.Default.Search, mod)
                             else FeedContent(mod, searching, searchError, results,
@@ -311,6 +426,69 @@ fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
                 Text("Descrição", fontWeight = FontWeight.Bold)
                 Text(video.description, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                 Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun SignInPrompt(message: String, error: String?, modifier: Modifier = Modifier, onSignIn: () -> Unit) {
+    Column(
+        modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(Icons.Default.AccountCircle, null, modifier = Modifier.size(58.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onSignIn) { Text("Entrar com Google") }
+        if (error != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        }
+    }
+}
+
+@Composable
+fun ProfileScreen(
+    modifier: Modifier, profile: Profile?, signedIn: Boolean, error: String?,
+    onSignIn: () -> Unit, onSignOut: () -> Unit
+) {
+    if (!signedIn) {
+        SignInPrompt("Entre para acompanhar seu conteúdo", error, modifier, onSignIn)
+        return
+    }
+    Column(modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(32.dp))
+        if (profile != null && profile.thumbnail.isNotEmpty()) {
+            AsyncImage(model = profile.thumbnail, contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.size(96.dp).clip(CircleShape))
+        } else {
+            Icon(Icons.Default.AccountCircle, null, modifier = Modifier.size(96.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(profile?.name ?: "Conta conectada", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(24.dp))
+        OutlinedButton(onClick = onSignOut) { Text("Sair") }
+    }
+}
+
+@Composable
+fun ChannelList(modifier: Modifier, channels: List<Channel>, onOpen: (Channel) -> Unit) {
+    if (channels.isEmpty()) {
+        EmptyState("Você ainda não tem inscrições", Icons.Default.Subscriptions, modifier)
+        return
+    }
+    LazyColumn(modifier.fillMaxSize()) {
+        items(channels, key = { it.id }) { ch ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpen(ch) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AsyncImage(model = ch.thumbnail, contentDescription = null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(CircleShape))
+                Spacer(Modifier.width(14.dp))
+                Text(ch.title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

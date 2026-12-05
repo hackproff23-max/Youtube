@@ -21,6 +21,15 @@ android {
         buildConfigField("String", "YOUTUBE_API_KEY", "\"$ytKey\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("minitube-debug.keystore")
+            storePassword = "android"
+            keyAlias = "minitube"
+            keyPassword = "android"
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -42,6 +51,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("com.pierfrancescosoffritti.androidyoutubeplayer:core:12.1.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

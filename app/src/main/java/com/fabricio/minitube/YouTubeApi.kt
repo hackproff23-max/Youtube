@@ -21,6 +21,10 @@ data class Video(
     val description: String
 )
 
+data class Channel(val id: String, val title: String, val thumbnail: String)
+
+data class Profile(val name: String, val thumbnail: String)
+
 object YouTubeApi {
     private const val BASE = "https://www.googleapis.com/youtube/v3"
     private const val DETAILS = "part=snippet,contentDetails,statistics"
@@ -40,10 +44,52 @@ object YouTubeApi {
         else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
     }
 
-    private fun get(url: String): String {
-        val key = BuildConfig.YOUTUBE_API_KEY
-        if (key.isBlank()) throw IOException("Chave da API do YouTube não configurada (YOUTUBE_API_KEY).")
-        val conn = URL("$url&key=$key").openConnection() as HttpURLConnection
+    suspend fun profile(token: String): Profile = withContext(Dispatchers.IO) {
+        val item = JSONObject(get("$BASE/channels?part=snippet&mine=true", token))
+            .getJSONArray("items").getJSONObject(0).getJSONObject("snippet")
+        Profile(item.getString("title"), thumbOf(item))
+    }
+
+    suspend fun subscriptions(token: String): List<Channel> = withContext(Dispatchers.IO) {
+        val items = JSONObject(get("$BASE/subscriptions?part=snippet&mine=true&order=alphabetical&maxResults=50", token))
+            .getJSONArray("items")
+        (0 until items.length()).map {
+            val sn = items.getJSONObject(it).getJSONObject("snippet")
+            Channel(sn.getJSONObject("resourceId").getString("channelId"), sn.getString("title"), thumbOf(sn))
+        }
+    }
+
+    suspend fun liked(token: String): List<Video> = withContext(Dispatchers.IO) {
+        parseVideos(get("$BASE/videos?$DETAILS&myRating=like&maxResults=25", token))
+    }
+
+    suspend fun channelVideos(channelId: String, token: String): List<Video> = withContext(Dispatchers.IO) {
+        val found = JSONObject(
+            get("$BASE/search?part=snippet&type=video&order=date&maxResults=20&channelId=$channelId", token)
+        ).getJSONArray("items")
+        val ids = (0 until found.length())
+            .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
+        if (ids.isEmpty()) emptyList()
+        else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}", token))
+    }
+
+    private fun thumbOf(sn: JSONObject): String {
+        val thumbs = sn.optJSONObject("thumbnails") ?: return ""
+        return listOf("high", "medium", "default")
+            .firstOrNull { thumbs.has(it) }
+            ?.let { thumbs.getJSONObject(it).getString("url") }.orEmpty()
+    }
+
+    private fun get(url: String, token: String? = null): String {
+        val conn: HttpURLConnection
+        if (token == null) {
+            val key = BuildConfig.YOUTUBE_API_KEY
+            if (key.isBlank()) throw IOException("Chave da API do YouTube não configurada (YOUTUBE_API_KEY).")
+            conn = URL("$url&key=$key").openConnection() as HttpURLConnection
+        } else {
+            conn = URL(url).openConnection() as HttpURLConnection
+            conn.setRequestProperty("Authorization", "Bearer $token")
+        }
         conn.connectTimeout = 15000
         conn.readTimeout = 15000
         try {
