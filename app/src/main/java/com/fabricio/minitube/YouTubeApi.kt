@@ -21,21 +21,43 @@ data class Video(
     val thumbnail: String,
     val description: String,
     val seconds: Int = 0,
-    val live: String = ""
+    val live: String = "",
+    val channelId: String = "",
+    val avatar: String = "",
+    val likes: String = ""
 )
 
 data class SearchPage(val videos: List<Video>, val nextPage: String?)
 
 data class Channel(val id: String, val title: String, val thumbnail: String)
 
-data class Profile(val name: String, val thumbnail: String)
+data class Profile(val name: String, val thumbnail: String, val handle: String = "", val id: String = "")
 
 object YouTubeApi {
     private const val BASE = "https://www.googleapis.com/youtube/v3"
     private const val DETAILS = "part=snippet,contentDetails,statistics"
 
-    suspend fun popular(): List<Video> = withContext(Dispatchers.IO) {
-        parseVideos(get("$BASE/videos?$DETAILS&chart=mostPopular&regionCode=BR&maxResults=24"))
+    suspend fun popular(category: String? = null): List<Video> = withContext(Dispatchers.IO) {
+        val extra = if (category == null) "" else "&videoCategoryId=$category"
+        withAvatars(parseVideos(get("$BASE/videos?$DETAILS&chart=mostPopular&regionCode=BR&maxResults=24$extra")))
+    }
+
+    private val avatars = ConcurrentHashMap<String, String>()
+
+    // Fotos dos canais (1 unidade de cota por lista)
+    private fun withAvatars(videos: List<Video>, token: String? = null): List<Video> {
+        val missing = videos.map { it.channelId }.distinct().filter { it.isNotEmpty() && !avatars.containsKey(it) }
+        missing.chunked(50).forEach { ids ->
+            runCatching {
+                val items = JSONObject(get("$BASE/channels?part=snippet&maxResults=50&id=${ids.joinToString(",")}", token))
+                    .getJSONArray("items")
+                for (i in 0 until items.length()) {
+                    val item = items.getJSONObject(i)
+                    avatars[item.getString("id")] = thumbOf(item.getJSONObject("snippet"))
+                }
+            }
+        }
+        return videos.map { it.copy(avatar = avatars[it.channelId].orEmpty()) }
     }
 
     suspend fun shorts(): List<Video> = withContext(Dispatchers.IO) {
@@ -46,9 +68,9 @@ object YouTubeApi {
         val ids = (0 until found.length())
             .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
         if (ids.isEmpty()) emptyList()
-        else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
+        else withAvatars(parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
             .filter { it.seconds in 1..60 }
-            .shuffled()
+            .shuffled())
     }
 
     // Cache em memória (10 min): repetir a mesma pesquisa não gasta cota
@@ -70,7 +92,7 @@ object YouTubeApi {
         val ids = (0 until found.length())
             .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
         val videos = if (ids.isEmpty()) emptyList()
-        else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
+        else withAvatars(parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}")))
         val result = SearchPage(videos, response.optString("nextPageToken").ifBlank { null })
         cache[key] = System.currentTimeMillis() to result
         result
@@ -78,8 +100,9 @@ object YouTubeApi {
 
     suspend fun profile(token: String): Profile = withContext(Dispatchers.IO) {
         val item = JSONObject(get("$BASE/channels?part=snippet&mine=true", token))
-            .getJSONArray("items").getJSONObject(0).getJSONObject("snippet")
-        Profile(item.getString("title"), thumbOf(item))
+            .getJSONArray("items").getJSONObject(0)
+        val sn = item.getJSONObject("snippet")
+        Profile(sn.getString("title"), thumbOf(sn), sn.optString("customUrl"), item.getString("id"))
     }
 
     suspend fun subscriptions(token: String): List<Channel> = withContext(Dispatchers.IO) {
@@ -92,7 +115,7 @@ object YouTubeApi {
     }
 
     suspend fun liked(token: String): List<Video> = withContext(Dispatchers.IO) {
-        parseVideos(get("$BASE/videos?$DETAILS&myRating=like&maxResults=25", token))
+        withAvatars(parseVideos(get("$BASE/videos?$DETAILS&myRating=like&maxResults=25", token)), token)
     }
 
     suspend fun channelVideos(channelId: String, token: String): List<Video> = withContext(Dispatchers.IO) {
@@ -102,7 +125,7 @@ object YouTubeApi {
         val ids = (0 until found.length())
             .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
         if (ids.isEmpty()) emptyList()
-        else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}", token))
+        else withAvatars(parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}", token)), token)
     }
 
     private fun thumbOf(sn: JSONObject): String {
@@ -164,6 +187,8 @@ object YouTubeApi {
                     else -> formatDuration(item.getJSONObject("contentDetails").optString("duration"))
                 },
                 live = live,
+                channelId = sn.optString("channelId"),
+                likes = item.optJSONObject("statistics")?.optString("likeCount")?.toLongOrNull()?.let { formatViews(it) }.orEmpty(),
                 seconds = isoSeconds(item.getJSONObject("contentDetails").optString("duration")),
                 thumbnail = thumb,
                 description = sn.optString("description")
@@ -202,7 +227,7 @@ object YouTubeApi {
         return when {
             min < 60 -> "há ${maxOf(min, 1)} min"
             min < 60 * 24 -> "há ${min / 60} h"
-            min < 60 * 24 * 7 -> "há ${min / (60 * 24)} dias"
+            min < 60 * 24 * 7 -> if (min < 60 * 48) "há 1 dia" else "há ${min / (60 * 24)} dias"
             min < 60 * 24 * 30 -> "há ${min / (60 * 24 * 7)} semanas"
             min < 60 * 24 * 365 -> "há ${min / (60 * 24 * 30)} meses"
             else -> "há ${min / (60 * 24 * 365)} anos"

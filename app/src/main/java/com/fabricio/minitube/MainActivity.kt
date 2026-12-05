@@ -64,7 +64,7 @@ import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val Accent = Color(0xFFE62117)
+val Accent = Color(0xFFE62117)
 private const val YT_SCOPE = "https://www.googleapis.com/auth/youtube.readonly"
 
 class MainActivity : ComponentActivity() {
@@ -79,21 +79,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MiniTubeApp() {
     var tab by remember { mutableStateOf("Início") }
+    var chip by remember { mutableStateOf(HomeChip.HOME) }
+    var searchOpen by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Video?>(null) }
     var query by remember { mutableStateOf("") }
     var dark by remember { mutableStateOf(false) }
 
-    // Ícones da barra de status e dos botões do celular: pretos no tema claro, brancos no escuro
     val view = LocalView.current
-    SideEffect {
-        val window = (view.context as Activity).window
-        val controller = WindowCompat.getInsetsController(window, view)
-        controller.isAppearanceLightStatusBars = !dark
-        controller.isAppearanceLightNavigationBars = !dark
-    }
 
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("minitube", Context.MODE_PRIVATE) }
+    val store = remember { LocalStore(prefs) }
+    var history by remember { mutableStateOf(store.history()) }
+    var searches by remember { mutableStateOf(store.searches()) }
     var token by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf<Profile?>(null) }
     var authError by remember { mutableStateOf<String?>(null) }
@@ -176,8 +174,19 @@ fun MiniTubeApp() {
         channelLoading = false
     }
 
-    BackHandler(enabled = selected != null || openChannel != null) {
-        if (selected != null) selected = null else openChannel = null
+    BackHandler(enabled = selected != null || searchOpen || openChannel != null || tab != "Início" || chip != HomeChip.HOME) {
+        when {
+            selected != null -> selected = null
+            searchOpen -> searchOpen = false
+            openChannel != null -> openChannel = null
+            tab != "Início" -> tab = "Início"
+            else -> chip = HomeChip.HOME
+        }
+    }
+
+    fun play(v: Video) {
+        history = store.addHistory(v)
+        selected = v
     }
 
     var home by remember { mutableStateOf<List<Video>>(emptyList()) }
@@ -228,11 +237,14 @@ fun MiniTubeApp() {
         }
     }
 
-    LaunchedEffect(reload) {
+    LaunchedEffect(reload, chip) {
+        if (chip == HomeChip.SUBS) { homeLoading = false; return@LaunchedEffect }
         homeLoading = true
         homeError = null
+        home = emptyList()
         try {
-            home = YouTubeApi.popular()
+            home = if (chip == HomeChip.LIVE) YouTubeApi.search("", SearchFilters(live = LiveFilter.LIVE, sort = SortFilter.VIEWS)).videos
+            else YouTubeApi.popular(chip.category)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             homeError = e.message ?: "Erro ao carregar vídeos"
@@ -274,118 +286,110 @@ fun MiniTubeApp() {
     }
 
     val focus = LocalFocusManager.current
-    val scheme = if (dark) darkColorScheme(primary = Accent) else lightColorScheme(primary = Accent)
+    fun applyFilters(f: SearchFilters) {
+        filters = f
+        if (query.isNotBlank() || f.activeCount > 0) runSearch(query.trim(), f)
+        else search = SearchRequest()
+    }
+
+    fun submit(text: String) {
+        query = text
+        focus.clearFocus()
+        if (text.isNotBlank()) searches = store.addSearch(text.trim())
+        if (text.isNotBlank() || filters.activeCount > 0) runSearch(text.trim(), filters)
+    }
+
+    val scheme = if (dark) darkColorScheme(
+        primary = Color.White, onPrimary = Color.Black, background = Color(0xFF0F0F0F), surface = Color(0xFF0F0F0F),
+        surfaceVariant = Color(0xFF272727), onSurfaceVariant = Color(0xFFAAAAAA),
+        secondaryContainer = Color(0xFF3F3F3F), surfaceContainer = Color(0xFF0F0F0F), surfaceContainerLow = Color(0xFF212121)
+    ) else lightColorScheme(
+        primary = Color(0xFF0F0F0F), onPrimary = Color.White, background = Color.White, surface = Color.White,
+        surfaceVariant = Color(0xFFF2F2F2), onSurfaceVariant = Color(0xFF606060),
+        secondaryContainer = Color(0xFFE5E5E5), surfaceContainer = Color.White, surfaceContainerLow = Color.White
+    )
+    // Na aba Shorts as barras ficam pretas, com ícones brancos
+    val shortsMode = tab == "Shorts" && selected == null && !searchOpen
+    SideEffect {
+        val window = (view.context as Activity).window
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !dark && !shortsMode
+        controller.isAppearanceLightNavigationBars = !dark && !shortsMode
+    }
+
     MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (showFilters) {
                 FilterSheet(filters, onDismiss = { showFilters = false }) { f ->
                     showFilters = false
-                    filters = f
-                    if (query.isNotBlank() || f.activeCount > 0) runSearch(query.trim(), f)
-                    else search = SearchRequest()
+                    applyFilters(f)
                 }
             }
             if (selected != null) {
                 VideoPlayerScreen(selected!!, onBack = { selected = null })
+            } else if (searchOpen) {
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+                    // Mostra sugestões enquanto o texto difere da última pesquisa
+                    val showHistory = search.id == 0 || query.trim() != search.query
+                    SearchBar(query, onChange = { query = it }, onBack = { searchOpen = false },
+                        onSubmit = { submit(query) }, onVoice = { submit(it) },
+                        filterCount = filters.activeCount, onFilters = { showFilters = true })
+                    if (showHistory) {
+                        SearchHistory(
+                            searches.filter { it.contains(query.trim(), ignoreCase = true) },
+                            onPick = { submit(it) }, onFill = { query = it },
+                            onRemove = { searches = store.removeSearch(it) })
+                    } else {
+                        QuickFilterBar(filters, onOpen = { showFilters = true }) { applyFilters(it) }
+                        FeedContent(Modifier, searching, searchError, results,
+                            onRetry = { runSearch(search.query, search.filters) }, onSelect = { play(it) },
+                            listState = searchList,
+                            footer = if (nextPage == null) null else ({
+                                LoadMore(loadingMore, moreError) { loadMore() }
+                            }))
+                    }
+                }
             } else {
                 Scaffold(
+                    containerColor = if (shortsMode) Color.Black else MaterialTheme.colorScheme.background,
                     topBar = {
-                        Column(Modifier.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
-                            Row(
-                                Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                MiniTubeLogo(width = 34.dp)
-                                Spacer(Modifier.width(7.dp))
-                                Text("MiniTube", fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp)
-                                Spacer(Modifier.weight(1f))
-                                IconButton(onClick = { dark = !dark }) {
-                                    Icon(if (dark) Icons.Default.LightMode else Icons.Default.DarkMode, "Alternar tema")
-                                }
-                                IconButton(onClick = { tab = "Pesquisar" }) { Icon(Icons.Default.Search, "Pesquisar") }
-                                IconButton(onClick = { tab = "Perfil" }) { Icon(Icons.Default.AccountCircle, "Perfil") }
-                            }
-                            if (tab == "Pesquisar") {
-                                OutlinedTextField(
-                                    value = query, onValueChange = { query = it },
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                                    placeholder = { Text("Pesquisar no YouTube") },
-                                    singleLine = true,
-                                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                                    shape = RoundedCornerShape(24.dp),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    trailingIcon = {
-                                        IconButton(onClick = { showFilters = true }) {
-                                            BadgedBox(badge = { if (filters.activeCount > 0) Badge { Text("${filters.activeCount}") } }) {
-                                                Icon(Icons.Default.Tune, "Filtros")
-                                            }
-                                        }
-                                    },
-                                    keyboardActions = KeyboardActions(onSearch = {
-                                        focus.clearFocus()
-                                        if (query.isNotBlank() || filters.activeCount > 0) runSearch(query.trim(), filters)
-                                    })
-                                )
-                                QuickFilterBar(filters, onOpen = { showFilters = true }) { f ->
-                                    filters = f
-                                    if (query.isNotBlank() || f.activeCount > 0) runSearch(query.trim(), f)
-                                    else search = SearchRequest()
-                                }
+                        if (tab == "Início") {
+                            Column(Modifier.background(MaterialTheme.colorScheme.surface).statusBarsPadding()) {
+                                HomeTopBar(dark, onTheme = { dark = !dark }, onSearch = { searchOpen = true })
+                                HomeChips(chip) { chip = it; openChannel = null }
                             }
                         }
                     },
                     bottomBar = {
-                        NavigationBar {
-                            val destinations = listOf(
-                                Triple("Início", Icons.Default.Home, "Início"),
-                                Triple("Shorts", Icons.Default.PlayArrow, "Shorts"),
-                                Triple("Inscrições", Icons.Default.Subscriptions, "Inscrições"),
-                                Triple("Biblioteca", Icons.Default.VideoLibrary, "Biblioteca")
-                            )
-                            destinations.forEach { (label, icon, value) ->
-                                NavigationBarItem(
-                                    selected = tab == value, onClick = { tab = value },
-                                    icon = { Icon(icon, contentDescription = label) },
-                                    label = { Text(label, fontSize = 10.sp) }
-                                )
-                            }
+                        BottomBar(tab, shortsMode, profile) {
+                            if (it == "Pesquisar") searchOpen = true else { tab = it; openChannel = null }
                         }
                     }
                 ) { padding ->
                     val mod = Modifier.padding(padding)
-                    when (tab) {
-                        "Shorts" -> ShortsScreen(mod, shortsLoading, shortsError, shorts, onRetry = { shortsReload++ })
-                        "Inscrições" -> when {
+                    when {
+                        tab == "Shorts" -> ShortsScreen(mod, shortsLoading, shortsError, shorts,
+                            onRetry = { shortsReload++ }, onSearch = { searchOpen = true })
+                        tab == "Você" -> YouScreen(mod, profile, token != null, authError, history, liked,
+                            dark, onTheme = { dark = !dark }, onSearch = { searchOpen = true },
+                            onSignIn = { signIn(true) }, onSignOut = { signOut() },
+                            onClearHistory = { history = store.clearHistory() }, onSelect = { play(it) })
+                        chip == HomeChip.SUBS -> when {
                             token == null -> SignInPrompt("Entre para ver seus canais inscritos", authError, mod) { signIn(true) }
                             openChannel != null -> Column(mod.fillMaxSize()) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(onClick = { openChannel = null }) { Icon(Icons.Default.ArrowBack, "Voltar") }
                                     Text(openChannel!!.title, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 FeedContent(Modifier, channelLoading, channelError, channelVideos,
-                                    onRetry = { val c = openChannel; openChannel = null; openChannel = c }, onSelect = { selected = it })
+                                    onRetry = { val c = openChannel; openChannel = null; openChannel = c }, onSelect = { play(it) })
                             }
                             accountLoading -> Box(mod.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                             accountError != null -> EmptyState(accountError!!, Icons.Default.ErrorOutline, mod)
                             else -> ChannelList(mod, subs) { openChannel = it }
                         }
-                        "Biblioteca" -> when {
-                            token == null -> SignInPrompt("Entre para ver os vídeos que você curtiu", authError, mod) { signIn(true) }
-                            else -> FeedContent(mod, accountLoading, accountError, liked,
-                                onRetry = { val t = token; token = null; token = t }, onSelect = { selected = it })
-                        }
-                        "Perfil" -> ProfileScreen(mod, profile, token != null, authError, onSignIn = { signIn(true) }, onSignOut = { signOut() })
-                        "Pesquisar" -> {
-                            if (search.id == 0) EmptyState("Digite algo ou escolha um filtro", Icons.Default.Search, mod)
-                            else FeedContent(mod, searching, searchError, results,
-                                onRetry = { runSearch(search.query, search.filters) }, onSelect = { selected = it },
-                                listState = searchList,
-                                footer = if (nextPage == null) null else ({
-                                    LoadMore(loadingMore, moreError) { loadMore() }
-                                }))
-                        }
                         else -> FeedContent(mod, homeLoading, homeError, home,
-                            onRetry = { reload++ }, onSelect = { selected = it })
+                            onRetry = { reload++ }, onSelect = { play(it) })
                     }
                 }
             }
@@ -423,38 +427,17 @@ fun VideoFeed(
     footer: (@Composable () -> Unit)? = null
 ) {
     LazyColumn(modifier.fillMaxSize(), state = listState) {
-        items(videos, key = { it.id }) { video ->
-            Column(Modifier.fillMaxWidth().clickable { onSelect(video) }.padding(bottom = 18.dp)) {
-                Box(Modifier.fillMaxWidth().height(205.dp).background(Color(0xFF263B56))) {
-                    AsyncImage(
-                        model = video.thumbnail, contentDescription = video.title,
-                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
-                    )
-                    if (video.duration.isNotEmpty()) {
-                        Surface(Modifier.align(Alignment.BottomEnd).padding(8.dp), color = if (video.live == "live") Accent else Color.Black.copy(alpha = .8f), shape = RoundedCornerShape(4.dp)) {
-                            Text(video.duration, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.size(38.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
-                        Text(video.channel.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(11.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(video.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("${video.channel} • ${video.stats}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
+        items(videos, key = { it.id }) { video -> VideoCard(video) { onSelect(video) } }
         if (videos.isEmpty()) item { EmptyState("Nenhum vídeo encontrado", Icons.Default.Search, Modifier.padding(vertical = 48.dp)) }
         if (footer != null) item { footer() }
     }
 }
 
 @Composable
-fun ShortsScreen(modifier: Modifier, loading: Boolean, error: String?, videos: List<Video>, onRetry: () -> Unit) {
+fun ShortsScreen(
+    modifier: Modifier, loading: Boolean, error: String?, videos: List<Video>,
+    onRetry: () -> Unit, onSearch: () -> Unit
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     when {
         loading -> Box(modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -524,21 +507,7 @@ fun ShortsScreen(modifier: Modifier, loading: Boolean, error: String?, videos: L
                             })
                         }
                     )
-                    Box(
-                        Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f))))
-                            .padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 20.dp)
-                    ) {
-                        Column {
-                            Text(video.channel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Text(video.title, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Text(
-                        "SHORTS", color = Color.White, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(20.dp)
-                    )
+                    ShortOverlay(video, onSearch)
                 }
             }
         }
@@ -586,9 +555,7 @@ fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
                 Text(video.stats, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                 Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(42.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
-                        Text(video.channel.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
-                    }
+                    Avatar(video.avatar, video.channel, 42.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(video.channel, fontWeight = FontWeight.SemiBold)
@@ -604,6 +571,8 @@ fun VideoPlayerScreen(video: Video, onBack: () -> Unit) {
                         }
                         context.startActivity(Intent.createChooser(send, "Compartilhar"))
                     }, label = { Text("Compartilhar") }, leadingIcon = { Icon(Icons.Default.Share, null) })
+                    AssistChip(onClick = { openUrl(context, "https://youtu.be/${video.id}") },
+                        label = { Text("Abrir no YouTube") }, leadingIcon = { Icon(Icons.Default.OpenInNew, null) })
                 }
                 Spacer(Modifier.height(16.dp))
                 Text("Descrição", fontWeight = FontWeight.Bold)
@@ -629,30 +598,6 @@ fun SignInPrompt(message: String, error: String?, modifier: Modifier = Modifier,
             Spacer(Modifier.height(12.dp))
             Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
-    }
-}
-
-@Composable
-fun ProfileScreen(
-    modifier: Modifier, profile: Profile?, signedIn: Boolean, error: String?,
-    onSignIn: () -> Unit, onSignOut: () -> Unit
-) {
-    if (!signedIn) {
-        SignInPrompt("Entre para acompanhar seu conteúdo", error, modifier, onSignIn)
-        return
-    }
-    Column(modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(32.dp))
-        if (profile != null && profile.thumbnail.isNotEmpty()) {
-            AsyncImage(model = profile.thumbnail, contentDescription = null,
-                contentScale = ContentScale.Crop, modifier = Modifier.size(96.dp).clip(CircleShape))
-        } else {
-            Icon(Icons.Default.AccountCircle, null, modifier = Modifier.size(96.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(profile?.name ?: "Conta conectada", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(24.dp))
-        OutlinedButton(onClick = onSignOut) { Text("Sair") }
     }
 }
 
