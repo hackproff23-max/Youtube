@@ -76,6 +76,8 @@ fun VideoPlayerScreen(
     val view = LocalView.current
 
     DisposableEffect(fullscreen) {
+        // Guarda o valor deste efeito: no onDispose, "fullscreen" já tem o valor novo
+        val applied = fullscreen
         val bars = WindowCompat.getInsetsController(activity.window, view)
         if (fullscreen) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -83,7 +85,7 @@ fun VideoPlayerScreen(
             bars.hide(WindowInsetsCompat.Type.systemBars())
         }
         onDispose {
-            if (fullscreen) {
+            if (applied) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 bars.show(WindowInsetsCompat.Type.systemBars())
             }
@@ -98,11 +100,9 @@ fun VideoPlayerScreen(
     ) {
         // Faixa atrás da barra de status, sem cobrir o player oficial
         if (!fullscreen) Row(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(40.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().height(40.dp)
         ) {
             IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Fechar") }
-            IconButton(onClick = { fullscreen = true }) { Icon(Icons.Default.Fullscreen, "Tela cheia") }
         }
         BoxWithConstraints(
             if (fullscreen) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().aspectRatio(16f / 9f),
@@ -128,6 +128,11 @@ fun VideoPlayerScreen(
                 onRelease = { it.release() },
                 modifier = Modifier.size(width, height)
             )
+            // Botão de expandir dentro do player, à esquerda do ícone de som
+            if (!fullscreen) IconButton(
+                onClick = { fullscreen = true },
+                modifier = Modifier.align(Alignment.TopEnd).padding(end = 131.dp)
+            ) { Icon(Icons.Default.Fullscreen, "Tela cheia", tint = Color.White, modifier = Modifier.size(30.dp)) }
             if (fullscreen) Column(Modifier.align(Alignment.CenterStart).padding(8.dp)) {
                 FullButton(Icons.Default.FullscreenExit, "Sair da tela cheia") { fullscreen = false }
                 Spacer(Modifier.height(8.dp))
