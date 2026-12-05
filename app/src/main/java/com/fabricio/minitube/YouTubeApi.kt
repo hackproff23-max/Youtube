@@ -18,7 +18,8 @@ data class Video(
     val stats: String,
     val duration: String,
     val thumbnail: String,
-    val description: String
+    val description: String,
+    val seconds: Int = 0
 )
 
 data class Channel(val id: String, val title: String, val thumbnail: String)
@@ -31,6 +32,19 @@ object YouTubeApi {
 
     suspend fun popular(): List<Video> = withContext(Dispatchers.IO) {
         parseVideos(get("$BASE/videos?$DETAILS&chart=mostPopular&regionCode=BR&maxResults=24"))
+    }
+
+    suspend fun shorts(): List<Video> = withContext(Dispatchers.IO) {
+        val q = URLEncoder.encode("#shorts", "UTF-8")
+        val found = JSONObject(
+            get("$BASE/search?part=snippet&type=video&videoDuration=short&videoEmbeddable=true&maxResults=25&regionCode=BR&q=$q")
+        ).getJSONArray("items")
+        val ids = (0 until found.length())
+            .map { found.getJSONObject(it).getJSONObject("id").getString("videoId") }
+        if (ids.isEmpty()) emptyList()
+        else parseVideos(get("$BASE/videos?$DETAILS&id=${ids.joinToString(",")}"))
+            .filter { it.seconds in 1..60 }
+            .shuffled()
     }
 
     suspend fun search(query: String): List<Video> = withContext(Dispatchers.IO) {
@@ -126,6 +140,7 @@ object YouTubeApi {
                     timeAgo(sn.optString("publishedAt"))
                 ).joinToString(" • "),
                 duration = formatDuration(item.getJSONObject("contentDetails").optString("duration")),
+                seconds = isoSeconds(item.getJSONObject("contentDetails").optString("duration")),
                 thumbnail = thumb,
                 description = sn.optString("description")
             )
@@ -137,6 +152,14 @@ object YouTubeApi {
         v >= 1_000_000 -> "%.1f mi".format(Locale("pt", "BR"), v / 1e6)
         v >= 1_000 -> "${v / 1000} mil"
         else -> "$v"
+    }
+
+    private fun isoSeconds(iso: String): Int {
+        val m = Regex("PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?").matchEntire(iso) ?: return 0
+        val h = m.groupValues[1].toIntOrNull() ?: 0
+        val min = m.groupValues[2].toIntOrNull() ?: 0
+        val sec = m.groupValues[3].toIntOrNull() ?: 0
+        return h * 3600 + min * 60 + sec
     }
 
     private fun formatDuration(iso: String): String {

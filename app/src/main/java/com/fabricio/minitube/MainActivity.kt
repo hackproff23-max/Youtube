@@ -15,9 +15,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,7 +35,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -45,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
@@ -175,6 +181,11 @@ fun MiniTubeApp() {
     var homeError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
 
+    var shorts by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var shortsLoading by remember { mutableStateOf(false) }
+    var shortsError by remember { mutableStateOf<String?>(null) }
+    var shortsReload by remember { mutableIntStateOf(0) }
+
     var results by remember { mutableStateOf<List<Video>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
@@ -190,6 +201,19 @@ fun MiniTubeApp() {
             homeError = e.message ?: "Erro ao carregar vídeos"
         }
         homeLoading = false
+    }
+
+    LaunchedEffect(tab, shortsReload) {
+        if (tab != "Shorts" || (shorts.isNotEmpty() && shortsError == null)) return@LaunchedEffect
+        shortsLoading = true
+        shortsError = null
+        try {
+            shorts = YouTubeApi.shorts()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            shortsError = e.message ?: "Erro ao carregar Shorts"
+        }
+        shortsLoading = false
     }
 
     LaunchedEffect(search) {
@@ -263,7 +287,7 @@ fun MiniTubeApp() {
                 ) { padding ->
                     val mod = Modifier.padding(padding)
                     when (tab) {
-                        "Shorts" -> ShortsScreen(mod)
+                        "Shorts" -> ShortsScreen(mod, shortsLoading, shortsError, shorts, onRetry = { shortsReload++ })
                         "Inscrições" -> when {
                             token == null -> SignInPrompt("Entre para ver seus canais inscritos", authError, mod) { signIn(true) }
                             openChannel != null -> Column(mod.fillMaxSize()) {
@@ -352,19 +376,94 @@ fun VideoFeed(modifier: Modifier = Modifier, videos: List<Video>, onSelect: (Vid
 }
 
 @Composable
-fun ShortsScreen(modifier: Modifier = Modifier) {
-    var index by remember { mutableIntStateOf(0) }
-    val clips = listOf("Descubra novos jogos!", "Dicas rápidas para Android", "Pixel art em poucos segundos")
-    Box(modifier.fillMaxSize().background(Color(0xFF171717))) {
-        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.PlayCircleFilled, null, tint = Color.White, modifier = Modifier.size(76.dp))
-            Spacer(Modifier.height(20.dp))
-            Text(clips[index], color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("Short ${index + 1} • demonstração", color = Color.LightGray)
-            Spacer(Modifier.height(22.dp))
-            Button(onClick = { index = (index + 1) % clips.size }) { Text("Próximo Short") }
+fun ShortsScreen(modifier: Modifier, loading: Boolean, error: String?, videos: List<Video>, onRetry: () -> Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    when {
+        loading -> Box(modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = Color.White)
         }
-        Text("SHORTS", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopStart).padding(20.dp))
+        error != null -> Column(
+            modifier.fillMaxSize().background(Color.Black).padding(24.dp),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Default.ErrorOutline, null, modifier = Modifier.size(52.dp), tint = Color.LightGray)
+            Spacer(Modifier.height(12.dp))
+            Text(error, color = Color.LightGray)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onRetry) { Text("Tentar de novo") }
+        }
+        videos.isEmpty() -> Box(modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Text("Nenhum Short encontrado", color = Color.LightGray)
+        }
+        else -> {
+            val pager = rememberPagerState(pageCount = { videos.size })
+            VerticalPager(state = pager, modifier = modifier.fillMaxSize().background(Color.Black)) { page ->
+                val video = videos[page]
+                val active = page == pager.currentPage && !pager.isScrollInProgress
+                var ytPlayer by remember(video.id) { mutableStateOf<YouTubePlayer?>(null) }
+                var playing by remember(video.id) { mutableStateOf(true) }
+                Box(Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = video.thumbnail, contentDescription = null,
+                        contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
+                    )
+                    if (active) {
+                        AndroidView(
+                            factory = { ctx ->
+                                YouTubePlayerView(ctx).apply {
+                                    lifecycleOwner.lifecycle.addObserver(this)
+                                    addYouTubePlayerListener(object : AbstractYouTubePlayerListener() {
+                                        override fun onReady(youTubePlayer: YouTubePlayer) {
+                                            ytPlayer = youTubePlayer
+                                            youTubePlayer.loadVideo(video.id, 0f)
+                                        }
+                                        override fun onStateChange(
+                                            youTubePlayer: YouTubePlayer, state: PlayerConstants.PlayerState
+                                        ) {
+                                            when (state) {
+                                                PlayerConstants.PlayerState.ENDED -> {
+                                                    youTubePlayer.seekTo(0f)
+                                                    youTubePlayer.play()
+                                                }
+                                                PlayerConstants.PlayerState.PLAYING -> playing = true
+                                                PlayerConstants.PlayerState.PAUSED -> playing = false
+                                                else -> {}
+                                            }
+                                        }
+                                    })
+                                }
+                            },
+                            onRelease = { it.release() },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    // Camada transparente: deixa o deslize vertical trocar de Short e o toque pausar/continuar
+                    Box(
+                        Modifier.fillMaxSize().pointerInput(video.id) {
+                            detectTapGestures(onTap = {
+                                val p = ytPlayer
+                                if (p != null) { if (playing) p.pause() else p.play() }
+                            })
+                        }
+                    )
+                    Box(
+                        Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f))))
+                            .padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 20.dp)
+                    ) {
+                        Column {
+                            Text(video.channel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Text(video.title, color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(
+                        "SHORTS", color = Color.White, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(20.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
